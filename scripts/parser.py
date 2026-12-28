@@ -1,142 +1,127 @@
-'''
+"""Parse downloaded cricket scorecards."""
 
-Parse Downloaded Cricket Data
-
-'''
-
+import csv
 import os
+import re
 
-INPUT_FOLDER = ["espncricinfo-t20","espncricinfo-lista","espncricinfo-fc","espncricinfo-odi","espncricinfo-t20i","espncricinfo-test"]
+INPUT_FOLDER = [
+    "espncricinfo-t20",
+    "espncricinfo-lista",
+    "espncricinfo-fc",
+    "espncricinfo-odi",
+    "espncricinfo-t20i",
+    "espncricinfo-test",
+]
 FINAL_OUTPUT_FILE = "final_output.csv"
 
-HEADER = "url, team1, team2, win_toss, bat_or_bowl, outcome, win_game, date, day_n_night, ground, rain, duckworth_lewis, match_id, type_of_match"
-
-def removeEndLineCharacter(mystr):
-    if mystr.find("\n"):
-        return mystr[:-1]
-    
-def removeDoubleQuote(myStr):
-    return myStr.replace("\"", "").strip();
-
-def removeDivInText(myStr, divs):
-    for div in divs:
-        myStr = myStr.replace(div,"")
-    return myStr
-
-def refineHTMLToText(myStr):
-    for div in USELESS_TAGS:
-        myStr = myStr.replace(div,"")
-    myStr = myStr.replace("  "," ").strip()
-    return myStr
+HEADER = (
+    "url, team1, team2, win_toss, bat_or_bowl, outcome, win_game, "
+    "date, day_n_night, ground, rain, duckworth_lewis, match_id, type_of_match"
+)
 
 
 def findWithPattern(mystr, startPattern, endPattern):
-    """
-    Find the string that starts with <startPattern> and ends with <endPattern> in the orginal string <mystr>.
-    Args:
-        + mystr: orginal string.
-        + startPattern: 
-        + endPattern: 
-    Returns:
-        + The found string,
-        + and the remained part of the orginal string.
-    """
-    x = mystr.find(startPattern)
-    if x==-1:
-        return "",mystr
-    mystr = mystr[x + len(startPattern):]
-    y = mystr.find(endPattern)
-    if y==-1:
-        return "",mystr
-    return mystr[:y], mystr[y+len(endPattern):]
+    _, found, tail = mystr.partition(startPattern)
+    if not found:
+        return "", mystr
+    value, found, rest = tail.partition(endPattern)
+    return (value, rest) if found else ("", tail)
+
 
 def extractDataFrom(data):
-    # Extract 2 teams name
-    team1, tmp = findWithPattern(data,'class="teamLink">','</a>')
-    team2, tmp = findWithPattern(tmp,'class="teamLink">','</a>')
+    team1, tmp = findWithPattern(data, 'class="teamLink">', "</a>")
+    team2, tmp = findWithPattern(tmp, 'class="teamLink">', "</a>")
 
-    # Extract win_toss
-    toss_div, tmp = findWithPattern(data,"Toss  - <span class='normal'>","</span>")
-    if toss_div.find(team1)>-1:
-        win_toss = team1
-    elif toss_div.find(team2)>-1:
-        win_toss = team2
-    else:
-        win_toss = "" #!!!
+    toss_div, tmp = findWithPattern(
+        data,
+        "Toss  - <span class='normal'>",
+        "</span>",
+    )
+    teams = [team for team in (team1, team2) if team]
+    win_toss = ""
+    label = toss_div.strip()
+    for team in sorted(teams, key=len, reverse=True):
+        if label == team or label.startswith(
+            (team + ",", team + " who ", team + " and ", team + " won ")
+        ):
+            win_toss = team
+            break
 
-    # Extract bat_or_bowl
-    if toss_div.find("bat")>-1:
+    decision = re.findall(r"\w+", label.removeprefix(win_toss))
+    if "bat" in decision:
         bat_or_bowl = "bat"
-    elif toss_div.find("field")>-1:
+    elif "field" in decision:
         bat_or_bowl = "bowl"
     else:
-        bat_or_bowl = "" #!!!
+        bat_or_bowl = ""
 
-    # Extract outcome and the winning team if any
-    outcome, tmp = findWithPattern(data, '<div class="innings-requirement">','</div>')
-    #print outcome
-    k = outcome.find("won")
+    outcome, tmp = findWithPattern(
+        data,
+        '<div class="innings-requirement">',
+        "</div>",
+    )
     win_game = ""
-    if k>-1 and outcome.find("drawn")==-1:
-        if outcome[:k].find(team1)>-1:
-            win_game = team1
-        elif outcome[:k].find(team2)>-1:
-            win_game = team2
-        else:
-            wingame = "" #!!!
+    # A drawn match may name a first-innings winner. A tied match can
+    # name a bowl-out or eliminator winner in parentheses.
+    before, won, _ = outcome.partition(" won ")
+    if won and "drawn" not in outcome:
+        for team in teams:
+            if before.strip() == team or before.rstrip().endswith("(" + team):
+                win_game = team
+                break
 
-    # Extract the date
-    titleDiv, tmp = findWithPattern(data, '<title>','</title>')
+    titleDiv, tmp = findWithPattern(data, "<title>", "</title>")
     date = "".join(titleDiv.split("|")[0].split(",")[-2:])
 
-    # Extract day_n_night
-    day_n_night = int(data.find("day/night")>-1)
+    day_n_night = int(data.find("day/night") > -1)
 
-    # Extract ground
-    ground,tmp = findWithPattern(data,'title="view the ground profile for','"')
-            
-    # Extract rain
-    matchNotesDiv,tmp = findWithPattern(data, ">Match Notes<","</div>")
-    rain = int(matchNotesDiv.find(" rain")>-1 or matchNotesDiv.find("Rain")>-1)
+    ground, tmp = findWithPattern(
+        data,
+        'title="view the ground profile for',
+        '"',
+    )
 
-    # Extract duckworth_lewis
-    duckworth_lewis = int(data.find("D/L method")>-1)
-    
-    """
-    id1, tmp = findWithPattern(data,'Test no. ','<')
-    id2, tmp = findWithPattern(data,'ODI no. ','<')
-    id3, tmp = findWithPattern(data,'>List A ','<')
-    id4, tmp = findWithPattern(data,'unofficial ODI ','<')
-    match_id = "NA"
-    for mid in [id1,id2,id3,id4]:
-        if mid:
-            match_id = mid
-            break
-    """
-    # Extract match_id
-    match_id, tmp = findWithPattern(data,'data-matchId="','"')
+    matchNotesDiv, tmp = findWithPattern(data, ">Match Notes<", "</div>")
+    rain = int(" rain" in matchNotesDiv or "Rain" in matchNotesDiv)
 
-    # Return result
-    return  team1, team2, win_toss, bat_or_bowl, outcome, win_game, date, day_n_night, ground, rain, duckworth_lewis, match_id
-            
+    duckworth_lewis = int(data.find("D/L method") > -1)
 
-##################################START PROCESSING DATA#########################################
-outputFile = open (FINAL_OUTPUT_FILE, "w")
-outputFile.write(HEADER + "\n")
-for folder in INPUT_FOLDER:
-    print "---PROCESSING FOLDER {0!s}---".format(folder)
-    counter = 0
-    for url in os.listdir(folder):
-        data = open(folder + "/" + url).read()
-        team1, team2, win_toss, bat_or_bowl, outcome, win_game, date, day_n_night, ground, rain, duckworth_lewis, match_id = extractDataFrom(data)
-        url_new = folder + "/" + url
-        type_of_match = folder.split("-")[-1].upper()
-        rowStr = '"{0!s}","{1!s}","{2!s}","{3!s}","{4!s}","{5!s}","{6!s}","{7!s}","{8!s}","{9!s}","{10!s}","{11!s}","{12!s}","{13!s}"\n'.format(url_new, team1, team2, win_toss, bat_or_bowl, outcome, win_game, date, day_n_night, ground, rain, duckworth_lewis, match_id, type_of_match)
-        outputFile.write(rowStr)
-        counter = counter + 1
-        if counter%1000==0:
-            print "   + Processing file {0:d}000th".format(counter/1000)
-outputFile.close()
+    match_id, tmp = findWithPattern(data, 'data-matchId="', '"')
 
-##################################FINISHED#########################################
-print "DONE. Wrote output to {0!s}".format(FINAL_OUTPUT_FILE)
+    return (
+        team1,
+        team2,
+        win_toss,
+        bat_or_bowl,
+        outcome,
+        win_game,
+        date,
+        day_n_night,
+        ground,
+        rain,
+        duckworth_lewis,
+        match_id,
+    )
+
+
+def main():
+    # Missing input folders must not truncate a previous export.
+    pending = FINAL_OUTPUT_FILE + ".tmp"
+    with open(pending, "w", encoding="utf-8", newline="") as output:
+        output.write(HEADER + "\n")
+        rows = csv.writer(output, quoting=csv.QUOTE_ALL, lineterminator="\n")
+        for folder in INPUT_FOLDER:
+            print("Processing", folder)
+            match_type = folder.split("-")[-1].upper()
+            for filename in os.listdir(folder):
+                url = os.path.join(folder, filename)
+                if not os.path.isfile(url) or not filename.endswith(".html"):
+                    continue
+                with open(url, encoding="utf-8") as page:
+                    fields = extractDataFrom(page.read())
+                rows.writerow((url, *fields, match_type))
+    os.replace(pending, FINAL_OUTPUT_FILE)
+
+
+if __name__ == "__main__":
+    main()
